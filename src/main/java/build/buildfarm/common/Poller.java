@@ -18,6 +18,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
@@ -43,21 +44,17 @@ public class Poller {
       periodDeadline = Deadline.after(Durations.toMicros(period), MICROSECONDS);
     }
 
-    private Duration getWaitTime() {
+    private long getWaitNanos() {
       checkNotNull(periodDeadline);
       Deadline waitDeadline = expirationDeadline.minimum(periodDeadline);
-      long waitMicros = waitDeadline.timeRemaining(MICROSECONDS);
-      if (waitMicros <= 0) {
-        return Duration.getDefaultInstance();
-      }
-      return Durations.fromMicros(waitMicros);
+      return Math.max(0L, waitDeadline.timeRemaining(NANOSECONDS));
     }
 
     private void waitForNextDeadline() {
       try {
-        Duration waitTime = getWaitTime();
-        if (Durations.isPositive(waitTime)) {
-          wait(Durations.toMillis(waitTime), waitTime.getNanos() % 1000000);
+        long waitNanos = getWaitNanos();
+        if (waitNanos > 0) {
+          wait(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
         }
       } catch (InterruptedException e) {
         running = false;
