@@ -19,15 +19,16 @@ import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ByteStringQueueInputStream extends InputStream {
   private final BlockingQueue<ByteString> queue;
   private final Runnable onChunkTaken;
   private final Runnable onClose;
   private InputStream input;
-  private boolean closed;
-  private boolean completed = false;
-  private Throwable exception = null;
+  private final AtomicBoolean closed = new AtomicBoolean(false);
+  private volatile boolean completed = false;
+  private volatile Throwable exception = null;
 
   @VisibleForTesting
   public ByteStringQueueInputStream(BlockingQueue<ByteString> queue) {
@@ -45,12 +46,11 @@ public class ByteStringQueueInputStream extends InputStream {
     this.onChunkTaken = onChunkTaken;
     this.onClose = onClose;
     input = ByteString.EMPTY.newInput();
-    closed = false;
   }
 
   @Override
   public int available() throws IOException {
-    if (closed) {
+    if (closed.get()) {
       throw new IOException("stream is closed");
     }
     if (input.available() == 0) {
@@ -64,7 +64,7 @@ public class ByteStringQueueInputStream extends InputStream {
 
   @Override
   public int read() throws IOException {
-    if (closed) {
+    if (closed.get()) {
       throw new IOException("stream is closed");
     }
     byte[] b = new byte[1];
@@ -81,7 +81,7 @@ public class ByteStringQueueInputStream extends InputStream {
 
   @Override
   public int read(byte[] b, int off, int len) throws IOException {
-    if (closed) {
+    if (closed.get()) {
       throw new IOException("stream is closed");
     }
     boolean atInputEndOfFile = false;
@@ -111,11 +111,9 @@ public class ByteStringQueueInputStream extends InputStream {
 
   @Override
   public void close() {
-    if (closed) {
-      return;
+    if (closed.compareAndSet(false, true)) {
+      onClose.run();
     }
-    closed = true;
-    onClose.run();
   }
 
   public void setCompleted() {

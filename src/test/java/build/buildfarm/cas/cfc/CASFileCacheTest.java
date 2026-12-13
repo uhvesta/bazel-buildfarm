@@ -1844,7 +1844,6 @@ class CASFileCacheTest {
               }
             },
             "FirstRequest");
-    @SuppressWarnings("PMD.EmptyControlStatement")
     Thread write2 =
         new Thread(
             () -> {
@@ -1854,8 +1853,10 @@ class CASFileCacheTest {
                 writeStreamObserver.registerCallback();
                 writeStreamObserver.ownStream(); // this thread will get the ownership of stream
                 barrier.await(); // let both the threads get same write stream.
-                while (write1.getState() != WAITING)
-                  ; // wait for first request to go in wait state
+                while (write1.getState() != WAITING && write1.isAlive()) {
+                  Thread.onSpinWait();
+                  Thread.yield();
+                } // wait for first request to go in wait state
                 writeStreamObserver.write(blob);
                 writeStreamObserver.close();
               } catch (Exception e) {
@@ -1867,13 +1868,8 @@ class CASFileCacheTest {
     write2.start();
     barrier.await(); // let both the requests reach the critical section
 
-    // Wait for each write operation to complete, allowing a maximum of 100ms per write.
-    // Note: A 100ms wait time allowed 1000 * 8 successful test runs.
-    // In certain scenario, even this wait time may not be enough and test still be called flaky.
-    // But setting wait time 0 may cause test to wait forever (if there is issue in code) and the
-    // build might fail with timeout error.
-    write1.join(100);
-    write2.join(100);
+    write1.join(10_000);
+    write2.join(10_000);
 
     assertThat(write1.getState()).isEqualTo(TERMINATED);
     assertThat(write2.getState()).isEqualTo(TERMINATED);

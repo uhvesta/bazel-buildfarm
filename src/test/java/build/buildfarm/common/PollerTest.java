@@ -19,10 +19,11 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.protobuf.util.Durations;
 import io.grpc.Deadline;
-import java.util.concurrent.Executor;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -36,75 +37,74 @@ public class PollerTest {
 
   @Test
   public void resumeAndPause() throws InterruptedException {
-    Executor executor = Executors.newSingleThreadExecutor();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
     Poller poller = new Poller(Durations.fromMillis(10));
-    AtomicBoolean polled = new AtomicBoolean(false);
+    CountDownLatch polled = new CountDownLatch(1);
     Deadline deadline = Deadline.after(1, TimeUnit.SECONDS);
 
-    poller.resume(
-        () -> {
-          polled.set(true);
-          return false;
-        },
-        () -> {},
-        deadline,
-        executor);
+    try {
+      poller.resume(
+          () -> {
+            polled.countDown();
+            return false;
+          },
+          () -> {},
+          deadline,
+          executor);
 
-    // Wait for the poller to run at least once
-    long timeout = System.currentTimeMillis() + 500;
-    while (!polled.get() && System.currentTimeMillis() < timeout) {
-      Thread.sleep(10);
+      assertThat(polled.await(5, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      poller.pause();
+      executor.shutdownNow();
+      executor.awaitTermination(5, TimeUnit.SECONDS);
     }
-
-    assertThat(polled.get()).isTrue();
-    poller.pause();
   }
 
   @Test
   public void pollUntilFalse() throws InterruptedException {
-    Executor executor = Executors.newSingleThreadExecutor();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
     Poller poller = new Poller(Durations.fromMillis(10));
-    int[] count = {0};
+    AtomicInteger count = new AtomicInteger(0);
+    CountDownLatch done = new CountDownLatch(1);
     Deadline deadline = Deadline.after(5, TimeUnit.SECONDS);
 
-    poller.resume(
-        () -> {
-          count[0]++;
-          if (count[0] >= 3) {
-            return false;
-          }
-          return true;
-        },
-        () -> {},
-        deadline,
-        executor);
+    try {
+      poller.resume(
+          () -> {
+            if (count.incrementAndGet() >= 3) {
+              done.countDown();
+              return false;
+            }
+            return true;
+          },
+          () -> {},
+          deadline,
+          executor);
 
-    // Wait for the poller to complete its task
-    long timeout = System.currentTimeMillis() + 1000;
-    while (count[0] < 3 && System.currentTimeMillis() < timeout) {
-      Thread.sleep(10);
+      assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(count.get()).isAtLeast(3);
+    } finally {
+      poller.pause();
+      executor.shutdownNow();
+      executor.awaitTermination(5, TimeUnit.SECONDS);
     }
-
-    assertThat(count[0]).isAtLeast(3);
-    poller.pause();
   }
 
   @Test
   public void pollUntilExpiration() throws InterruptedException {
-    Executor executor = Executors.newSingleThreadExecutor();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
     Poller poller = new Poller(Durations.fromMillis(10));
-    AtomicBoolean expired = new AtomicBoolean(false);
+    CountDownLatch expired = new CountDownLatch(1);
     Deadline deadline = Deadline.after(200, TimeUnit.MILLISECONDS);
 
-    poller.resume(() -> true, () -> expired.set(true), deadline, executor);
+    try {
+      poller.resume(() -> true, expired::countDown, deadline, executor);
 
-    // Wait for the expiration to occur
-    long timeout = System.currentTimeMillis() + 1000;
-    while (!expired.get() && System.currentTimeMillis() < timeout) {
-      Thread.sleep(10);
+      assertThat(expired.await(5, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      poller.pause();
+      executor.shutdownNow();
+      executor.awaitTermination(5, TimeUnit.SECONDS);
     }
-
-    assertThat(expired.get()).isTrue();
-    poller.pause();
   }
 }
