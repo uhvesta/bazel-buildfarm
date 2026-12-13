@@ -31,8 +31,9 @@ public abstract class PipelineStage implements Runnable {
   protected final PipelineStage output;
   protected final PipelineStage error;
 
-  protected boolean claimed = false;
+  protected volatile boolean claimed = false;
   @Getter private volatile boolean closed = false;
+  private final Object tickLock = new Object();
   private Thread tickThread = null;
   private boolean tickCancelledFlag = false;
   private String operationName = null;
@@ -126,17 +127,12 @@ public abstract class PipelineStage implements Runnable {
   protected void cancelTick() {
     // if we are not in a tick, this has no effect
     // if we are in a tick, set the cancel flag, interrupt the tick thread
-    Thread cancelTickThread = tickThread;
-    if (cancelTickThread != null) {
-      tickCancelledFlag = true;
-      cancelTickThread.interrupt();
+    synchronized (tickLock) {
+      if (tickThread != null) {
+        tickCancelledFlag = true;
+        tickThread.interrupt();
+      }
     }
-  }
-
-  private boolean tickCancelled() {
-    boolean isTickCancelled = tickCancelledFlag;
-    tickCancelledFlag = false;
-    return isTickCancelled;
   }
 
   protected void iterate() throws InterruptedException {
@@ -149,25 +145,52 @@ public abstract class PipelineStage implements Runnable {
       start(executionContext.operation.getName());
       stopwatch.start();
       boolean valid = false;
-      tickThread = Thread.currentThread();
+      synchronized (tickLock) {
+        tickThread = Thread.currentThread();
+        tickCancelledFlag = false;
+      }
       try {
         nextExecutionContext = tick(executionContext);
         long tickUSecs = stopwatch.elapsed(MICROSECONDS);
         valid = nextExecutionContext != null && output.claim(nextExecutionContext);
         stallUSecs = stopwatch.elapsed(MICROSECONDS) - tickUSecs;
         // ensure that we clear interrupted if we were supposed to cancel tick
-        if (Thread.interrupted() && !tickCancelled()) {
+        boolean interrupted;
+        boolean isTickCancelled;
+        synchronized (tickLock) {
+          tickThread = null;
+          isTickCancelled = tickCancelledFlag;
+          tickCancelledFlag = false;
+          interrupted = Thread.interrupted();
+        }
+        if (interrupted && !isTickCancelled) {
           throw new InterruptedException();
         }
-        tickThread = null;
       } catch (InterruptedException e) {
-        boolean isTickCancelled = tickCancelled();
-        tickThread = null;
+        boolean isTickCancelled;
+        synchronized (tickLock) {
+          tickThread = null;
+          isTickCancelled = tickCancelledFlag;
+          tickCancelledFlag = false;
+          if (isTickCancelled) {
+            Thread.interrupted();
+          }
+        }
         if (valid) {
           output.release();
         }
         if (!isTickCancelled) {
           throw e;
+        }
+      } finally {
+        synchronized (tickLock) {
+          if (tickThread != null) {
+            tickThread = null;
+            if (tickCancelledFlag) {
+              tickCancelledFlag = false;
+              Thread.interrupted();
+            }
+          }
         }
       }
       if (valid) {
@@ -239,11 +262,12 @@ public abstract class PipelineStage implements Runnable {
     notify();
   }
 
-  public void close() {
+  public synchronized void close() {
     closed = true;
+    notifyAll();
   }
 
-  protected boolean isClaimed() {
+  protected synchronized boolean isClaimed() {
     return claimed;
   }
 
