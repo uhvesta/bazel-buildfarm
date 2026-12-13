@@ -16,6 +16,7 @@ package build.buildfarm.shard;
 
 import static build.buildfarm.common.Scannable.SENTINEL_PAGE_TOKEN;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static org.mockito.Mockito.any;
@@ -39,8 +40,8 @@ import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.protobuf.Duration;
 import com.google.protobuf.util.Durations;
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -186,11 +187,11 @@ public class DispatchedMonitorTest {
 
   @Test
   public void shouldStopOnInterrupt() throws IOException, InterruptedException {
-    AtomicBoolean readyForInterrupt = new AtomicBoolean(false);
+    CountDownLatch readyForInterrupt = new CountDownLatch(1);
     Scannable<DispatchedOperation> location = mock(Scannable.class);
     doAnswer(
             (invocation) -> {
-              readyForInterrupt.set(true);
+              readyForInterrupt.countDown();
               return SENTINEL_PAGE_TOKEN;
             })
         .when(location)
@@ -205,11 +206,10 @@ public class DispatchedMonitorTest {
             /* requeueDelay= */ Durations.fromSeconds(1));
     Thread thread = new Thread(dispatchedMonitor);
     thread.start();
-    while (!readyForInterrupt.get()) {
-      TimeUnit.MICROSECONDS.sleep(1);
-    }
+    assertThat(readyForInterrupt.await(5, TimeUnit.SECONDS)).isTrue();
     thread.interrupt();
-    thread.join();
+    thread.join(5_000);
+    assertThat(thread.isAlive()).isFalse();
   }
 
   @Test
